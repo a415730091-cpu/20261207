@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>動態島 3D 集章闖關遊戲</title>
+  <style>
+    /* 設定全螢幕無捲軸並使用柔和淺藍背景 */
+    body { margin: 0; overflow: hidden; background-color: #a8d8ea; font-family: "Microsoft JhengHei", sans-serif; }
+    /* 讓 Three.js 的 WebGL 畫布位於底層（z-index: 1），並支援開始畫面的模糊轉場 */
+    canvas.three-canvas { position: fixed; top: 0; left: 0; z-index: 1; transition: filter 0.45s ease; }
+    /* 開始畫面時讓 3D 場景呈現模糊效果 */
+    body.start-mode canvas.three-canvas { filter: blur(10px) brightness(0.92); }
+    /* 讓 p5.js 的 2D 畫布疊加在上方（z-index: 2），且不攔截滑鼠事件（灑花特效也會畫在這一層） */
+    canvas.p5Canvas { position: fixed; top: 0; left: 0; z-index: 2; pointer-events: none; transition: filter 0.45s ease; }
+    /* 開始畫面時讓 p5.js 標籤也一起模糊，聚焦中間設定面板 */
+    body.start-mode canvas.p5Canvas { filter: blur(8px); opacity: 0.55; }
+    /* 結尾頒獎時把 p5.js 畫布提高到獎狀上方（z-index: 35），讓灑花特效飄落在獎狀前面 */
+    body.ending-mode canvas.p5Canvas { z-index: 35; }
+
+    /* 開始畫面全螢幕遮罩，讓角色設定卡片精準置中 */
+    #start-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(15, 23, 42, 0.25);
+      backdrop-filter: blur(6px);
+      transition: opacity 0.35s ease, visibility 0.35s ease;
+    }
+    /* 開始遊戲後隱藏開始畫面遮罩 */
+    body:not(.start-mode) #start-overlay {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+
+    /* 玩家角色自訂面板樣式（開始畫面時置中呈現） */
+    #customizer {
+      width: 325px;
+      background: rgba(255, 255, 255, 0.96);
+      backdrop-filter: blur(10px);
+      border-radius: 18px;
+      padding: 22px 24px;
+      box-shadow: 0 16px 40px rgba(15, 23, 42, 0.25);
+      font-size: 14px;
+      color: #1e293b;
+    }
+    /* 自訂面板標題 */
+    #customizer h3 { margin: 0 0 6px 0; font-size: 18px; color: #0f172a; text-align: center; }
+    /* 自訂面板副標題說明 */
+    .start-subtitle { margin: 0 0 14px 0; font-size: 12px; color: #64748b; text-align: center; }
+    /* 每一列設定的排版 */
+    .ctrl-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+    /* 文字與顏色輸入框樣式 */
+    .ctrl-row input[type="text"] { width: 155px; padding: 6px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 14px; }
+    .ctrl-row input[type="color"] { width: 46px; height: 28px; border: none; background: transparent; cursor: pointer; }
+    .ctrl-row input[type="checkbox"] { width: 18px; height: 18px; cursor: pointer; }
+
+    /* 背景音樂滑桿控制區塊（僅保留滑桿，拉到 0 即靜音） */
+    .bgm-section {
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px dashed #cbd5e1;
+    }
+    /* 音量滑桿樣式 */
+    #bgm-volume { width: 135px; cursor: pointer; accent-color: #0284c7; }
+    /* 音量百分比或靜音文字 */
+    #bgm-volume-label { min-width: 56px; text-align: right; font-size: 12px; color: #475569; font-weight: 700; }
+
+    /* 「開始遊戲」白色框框按鈕樣式 */
+    #start-game-btn {
+      width: 100%;
+      margin-top: 14px;
+      padding: 11px 18px;
+      background-color: #ffffff;
+      color: #0f172a;
+      border: 2px solid #0f172a;
+      border-radius: 12px;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: 0 4px 0 #0f172a;
+      transition: transform 0.12s ease, background-color 0.15s ease, box-shadow 0.12s ease;
+    }
+    #start-game-btn:hover { background-color: #f8fafc; }
+    #start-game-btn:active { transform: translateY(2px); box-shadow: 0 2px 0 #0f172a; }
+
+    /* 下方地點說明與數學闖關卡片樣式 */
+    #bottom-hud {
+      position: fixed;
+      left: 50%;
+      bottom: 20px;
+      transform: translateX(-50%);
+      z-index: 10;
+      width: min(620px, 92vw);
+      background: rgba(255, 255, 255, 0.94);
+      backdrop-filter: blur(8px);
+      border-radius: 16px;
+      padding: 14px 20px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18);
+      color: #1e293b;
+      transition: opacity 0.35s ease;
+    }
+    body.start-mode #bottom-hud { opacity: 0; pointer-events: none; }
+    #spot-title { font-weight: 700; font-size: 16px; margin-bottom: 4px; color: #0369a1; }
+    #spot-desc { font-size: 13px; color: #334155; margin-bottom: 10px; line-height: 1.5; }
+    #quiz-box { display: none; border-top: 1px solid #e2e8f0; padding-top: 10px; }
+    #quiz-question { font-weight: 700; font-size: 15px; margin-bottom: 8px; color: #0f172a; }
+    #quiz-controls { display: flex; gap: 8px; align-items: center; }
+    #quiz-answer { width: 110px; padding: 6px 10px; border: 1px solid #94a3b8; border-radius: 8px; font-size: 14px; }
+    #quiz-submit { padding: 6px 14px; background: #0284c7; color: #fff; border: none; border-radius: 8px; cursor: pointer; font-weight: 600; }
+    #quiz-submit:hover { background: #0369a1; }
+    #quiz-feedback { margin-top: 6px; font-size: 13px; font-weight: 600; min-height: 18px; }
+
+    /* 結尾頒發獎狀全螢幕遮罩 */
+    #certificate-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 30;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(15, 23, 42, 0.45);
+      backdrop-filter: blur(5px);
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+      transition: opacity 0.45s ease, visibility 0.45s ease;
+    }
+    /* 當顯示獎狀時開啟可見與互動 */
+    #certificate-overlay.show {
+      opacity: 1;
+      visibility: visible;
+      pointer-events: auto;
+    }
+    /* 獎狀本體卡片（典雅米白紙張搭配金色雙層邊框） */
+    #certificate-card {
+      width: min(480px, 90vw);
+      background: linear-gradient(180deg, #fffdf7 0%, #fef9e7 100%);
+      border: 6px double #d97706;
+      border-radius: 20px;
+      padding: 28px 32px;
+      text-align: center;
+      box-shadow: 0 22px 50px rgba(0, 0, 0, 0.35);
+      color: #1e293b;
+      transform: scale(0.88);
+      transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    #certificate-overlay.show #certificate-card {
+      transform: scale(1);
+    }
+    /* 獎狀頂部獎盃徽章 */
+    .cert-medal { font-size: 46px; margin-bottom: 6px; }
+    /* 獎狀大標題 */
+    .cert-title {
+      font-size: 26px;
+      font-weight: 900;
+      letter-spacing: 4px;
+      color: #b45309;
+      margin: 0 0 12px 0;
+    }
+    /* 受獎人暱稱橫幅 */
+    .cert-recipient {
+      font-size: 20px;
+      font-weight: 800;
+      color: #0f172a;
+      border-bottom: 2px solid #f59e0b;
+      display: inline-block;
+      padding: 2px 18px 4px 18px;
+      margin-bottom: 14px;
+    }
+    /* 獎狀內文 */
+    .cert-body {
+      font-size: 14px;
+      line-height: 1.75;
+      color: #334155;
+      margin: 0 0 18px 0;
+    }
+    /* 獎狀底部印章與日期列 */
+    .cert-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      color: #78350f;
+      border-top: 1px dashed #fcd34d;
+      padding-top: 12px;
+      margin-bottom: 18px;
+    }
+    /* 紅色官印徽章 */
+    .cert-seal {
+      border: 2px solid #dc2626;
+      color: #dc2626;
+      font-weight: 800;
+      padding: 4px 8px;
+      border-radius: 6px;
+      transform: rotate(-6deg);
+    }
+    /* 獎狀下方按鈕置中容器 */
+    .cert-actions { display: flex; justify-content: center; }
+    /* 置中白色框框按鈕：「結束遊戲」 */
+    .cert-btn {
+      padding: 10px 28px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      border: 2px solid #0f172a;
+      background: #ffffff;
+      color: #0f172a;
+      transition: background-color 0.15s ease, transform 0.12s ease;
+    }
+    .cert-btn:hover { background: #f1f5f9; }
+    .cert-btn:active { transform: translateY(2px); }
+  </style>
+  <!-- 引入 p5.js 函式庫 -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js"></script>
+  <!-- 引入 Three.js 函式庫 -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body class="start-mode">
+  <!-- 開始畫面遮罩：背景模糊，中間顯示角色設定、音量滑桿與白色框框開始遊戲按鈕 -->
+  <div id="start-overlay">
+    <div id="customizer">
+      <h3>玩家角色設定</h3>
+      <p class="start-subtitle">打造你的探險角色後，按下開始遊戲進入動態島</p>
+      <div class="ctrl-row">
+        <label for="player-name">玩家暱稱</label>
+        <input id="player-name" type="text" value="島嶼探險家" maxlength="10" />
+      </div>
+      <div class="ctrl-row">
+        <label for="shirt-color">上衣顏色</label>
+        <input id="shirt-color" type="color" value="#ff595e" />
+      </div>
+      <div class="ctrl-row">
+        <label for="hair-color">頭髮顏色</label>
+        <input id="hair-color" type="color" value="#3d2b1f" />
+      </div>
+      <div class="ctrl-row">
+        <label for="has-hat">是否戴帽子</label>
+        <input id="has-hat" type="checkbox" checked />
+      </div>
+      <div class="ctrl-row">
+        <label for="has-bag">是否背背包</label>
+        <input id="has-bag" type="checkbox" checked />
+      </div>
+      <div class="ctrl-row">
+        <label for="has-pet">是否帶寵物</label>
+        <input id="has-pet" type="checkbox" checked />
+      </div>
+
+      <!-- 封面背景音樂控制區：僅保留音量滑桿，拉到 0 即靜音 -->
+      <div class="bgm-section">
+        <div class="ctrl-row">
+          <label for="bgm-volume">背景音樂</label>
+          <input id="bgm-volume" type="range" min="0" max="100" value="40" />
+          <span id="bgm-volume-label">🔊 40%</span>
+        </div>
+      </div>
+
+      <!-- 白色框框的開始遊戲按鈕 -->
+      <button id="start-game-btn" type="button">開始遊戲</button>
+    </div>
+  </div>
+
+  <!-- 下方地點說明與數學闖關區 -->
+  <div id="bottom-hud">
+    <div id="spot-title">探索動態島</div>
+    <div id="spot-desc">左鍵拖曳旋轉視角、上下移動滑鼠調整俯視角（90°～15°）、滾輪縮放；點擊地面或白色膠囊標籤讓角色走過去集章！</div>
+    <div id="quiz-box">
+      <div id="quiz-question"></div>
+      <div id="quiz-controls">
+        <input id="quiz-answer" type="number" placeholder="輸入答案" />
+        <button id="quiz-submit" type="button">送出答案</button>
+      </div>
+      <div id="quiz-feedback"></div>
+    </div>
+  </div>
+
+  <!-- 五關全部完成後的頒發獎狀結尾畫面 -->
+  <div id="certificate-overlay">
+    <div id="certificate-card">
+      <div class="cert-medal">🏆</div>
+      <h2 class="cert-title">榮 譽 獎 狀</h2>
+      <div class="cert-recipient" id="cert-player-name">島嶼探險家 同學</div>
+      <p class="cert-body">
+        恭喜順利完成動態島五大集章點挑戰，<br />
+        展現過人的觀察力與數學解題實力，<br />
+        特頒發此狀，以資鼓勵！
+      </p>
+      <div class="cert-footer">
+        <span id="cert-date">2026 年 12 月 7 日</span>
+        <span class="cert-seal">動態島探險協會 印</span>
+      </div>
+      <div class="cert-actions">
+        <!-- 置中白色框框：結束遊戲（回到封面） -->
+        <button id="cert-end-btn" class="cert-btn" type="button">結束遊戲</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 先載入場景建構檔案 scene.js -->
+  <script src="scene.js"></script>
+  <!-- 再載入 p5.js 主控制檔案 sketch.js -->
+  <script src="sketch.js"></script>
+</body>
+</html>
